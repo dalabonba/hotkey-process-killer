@@ -20,8 +20,8 @@ def victim(tmp_path):
     else:
         name = "pk_test_victim_long_name"    # 超過核心 15 字元上限
         exe = tmp_path / name
-        shutil.copy(shutil.which("sleep"), exe)
-        cmd = [str(exe), "60"]
+        exe.symlink_to(sys.executable)
+        cmd = [str(exe), "-c", "import time; time.sleep(60)"]
     procs = []
 
     def start():

@@ -119,6 +119,24 @@ def test_x11_keymap_covers_all_names(x11):
         x11._keycode(key)
 
 
+@linux
+def test_x11_survives_layout_change(x11):
+    hits = []
+    x11.register("ctrl+k", lambda: hits.append(1))
+    original = x11._keycode
+
+    def missing(key):
+        raise hk.HotkeyError("無法辨識")
+    x11._keycode = missing
+    x11._call(x11._regrab_all)
+    assert list(x11.refresh()) == ["ctrl+k"]
+    x11._keycode = original
+    x11._call(x11._regrab_all)    # 切回原配置後自動恢復
+    assert x11.refresh() == {}
+    x_press("Control_L", "k")
+    assert wait_until(lambda: hits)
+
+
 # ── evdev（以 FIFO 模擬鍵盤裝置）──────────────────────────
 @linux
 def test_evdev(tmp_path):
@@ -145,6 +163,9 @@ def test_evdev(tmp_path):
         assert wait_until(lambda: paths[1] not in backend._fds)
         with pytest.raises(hk.HotkeyError):
             backend.register("ctrl+nosuchkey", lambda: None)
+        backend.register("ctrl+=", lambda: None)
+        with pytest.raises(hk.HotkeyError, match="同一組"):
+            backend.register("ctrl+plus", lambda: None)
     finally:
         os.close(kbd)
         if kbd2:

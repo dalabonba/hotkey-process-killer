@@ -1,8 +1,10 @@
 """tkinter 圖形介面。
 
 執行緒規則：只有主執行緒能操作 tkinter 與修改 shortcuts / kill_counts；
-背景執行緒一律透過 self._ui_queue 把工作交回主執行緒。
+背景執行緒一律透過 ui_queue 把結果交回主執行緒，且不得持有 app 或任何 tkinter 物件：
+Tk 若在其他執行緒被垃圾回收，Tcl 會直接讓整個程式中止。
 """
+import gc
 import logging
 import os
 import queue
@@ -58,7 +60,8 @@ class HintField:
         self._show_if_empty()
 
     def get(self):
-        return "" if self._showing else self.widget.get().strip()
+        text = self.widget.get()
+        return "" if self._showing and text == self.hint else text.strip()
 
     def set(self, text):
         self._hide()
@@ -70,7 +73,9 @@ class HintField:
     def _hide(self):
         if self._showing:
             self._showing = False
-            self.widget.delete(0, tk.END)
+            # 從下拉選單挑選時，內容會先被換掉才收到 FocusIn，此時不能清空
+            if self.widget.get() == self.hint:
+                self.widget.delete(0, tk.END)
             self._set_dim(False)
 
     def _show_if_empty(self):
@@ -79,6 +84,21 @@ class HintField:
             self.widget.insert(0, self.hint)
             self._showing = True
             self._set_dim(True)
+
+
+def _scan_worker(ui_queue, rescan, closing):
+    """掃描進程較慢，放在背景執行，介面才不會卡頓。"""
+    while not closing.is_set():
+        rescan.clear()
+        try:
+            ui_queue.put(("scanned", core.running_names()))
+        except Exception:
+            log.exception("process scan failed")
+        rescan.wait(SCAN_SECONDS)
+
+
+def _kill_worker(ui_queue, hotkey, proc):
+    ui_queue.put(("killed", hotkey, proc, core.kill_by_name(proc)))
 
 
 class ProcessKillerApp:
@@ -90,11 +110,12 @@ class ProcessKillerApp:
         self.shortcuts = {}      # hotkey -> 進程名稱
         self.kill_counts = {}    # hotkey -> 次數
         self.failed = {}         # hotkey -> 註冊失敗原因
+        self.lost = {}           # hotkey -> 註冊後又失效的原因（例: 切換鍵盤配置）
         self.running = set()     # 執行中的進程名稱（原始大小寫）
 
         self._ui_queue = queue.Queue()
         self._rescan = threading.Event()
-        self._closing = False
+        self._closing = threading.Event()
         self._debounce = core.Debouncer()
         self._status_timer = None
         self._recording = False
@@ -110,7 +131,10 @@ class ProcessKillerApp:
         self._register_all_hotkeys()
         self._refresh_tree()
 
-        threading.Thread(target=self._scan_loop, name="scanner", daemon=True).start()
+        self._scanner = threading.Thread(
+            target=_scan_worker, args=(self._ui_queue, self._rescan, self._closing),
+            name="scanner", daemon=True)
+        self._scanner.start()
         self._poll_ui_queue()
         self._refresh_backend()
 
@@ -122,7 +146,7 @@ class ProcessKillerApp:
                 hotkey = hk.normalize_hotkey(raw)
             except hk.HotkeyError:
                 hotkey = raw
-            if hotkey in self.shortcuts:
+            if hotkey != raw and (hotkey in shortcuts or hotkey in self.shortcuts):
                 hotkey = raw    # 正規化後撞名時保留原寫法，不遺失使用者的設定
             self.shortcuts[hotkey] = proc
             self.kill_counts[hotkey] = counts.get(raw, 0)
@@ -363,7 +387,7 @@ class ProcessKillerApp:
                 self.backend.unregister(hotkey)
             except hk.HotkeyError as e:
                 log.warning("unregister %s failed: %s", hotkey, e)
-            for table in (self.shortcuts, self.kill_counts, self.failed):
+            for table in (self.shortcuts, self.kill_counts, self.failed, self.lost):
                 table.pop(hotkey, None)
             log.info("deleted %s", hotkey)
         self._refresh_tree()
@@ -402,10 +426,8 @@ class ProcessKillerApp:
             self._start_kill(hotkey, self.shortcuts[hotkey])
 
     def _start_kill(self, hotkey, proc):
-        def work():
-            result = core.kill_by_name(proc)
-            self._ui_queue.put(lambda: self._on_killed(hotkey, proc, result))
-        threading.Thread(target=work, name="killer", daemon=True).start()
+        threading.Thread(target=_kill_worker, args=(self._ui_queue, hotkey, proc),
+                         name="killer", daemon=True).start()
 
     def _on_killed(self, hotkey, proc, result):
         count = len(result.killed)
@@ -431,17 +453,6 @@ class ProcessKillerApp:
         self._rescan.set()
 
     # ── 背景工作 ───────────────────────────────────────────
-    def _scan_loop(self):
-        """掃描進程較慢，放在背景執行，介面才不會卡頓。"""
-        while not self._closing:
-            self._rescan.clear()
-            try:
-                names = core.running_names()
-                self._ui_queue.put(lambda names=names: self._on_scanned(names))
-            except Exception:
-                log.exception("process scan failed")
-            self._rescan.wait(SCAN_SECONDS)
-
     def _on_scanned(self, names):
         self.running = names
         self._refresh_tree()
@@ -449,18 +460,22 @@ class ProcessKillerApp:
     def _poll_ui_queue(self):
         while True:
             try:
-                job = self._ui_queue.get_nowait()
+                kind, *args = self._ui_queue.get_nowait()
             except queue.Empty:
                 break
             try:
-                job()
+                {"scanned": self._on_scanned, "killed": self._on_killed}[kind](*args)
             except Exception:
-                log.exception("UI job failed")
+                log.exception("handling %s failed", kind)
         self.root.after(50, self._poll_ui_queue)
 
     def _refresh_backend(self):
         try:
-            self.backend.refresh()
+            lost = self.backend.refresh() or {}
+            if lost != self.lost:
+                self.lost = lost
+                self._refresh_tree()
+                self._show_ready()
         except Exception:
             log.exception("backend refresh failed")
         self.root.after(2000, self._refresh_backend)
@@ -473,7 +488,7 @@ class ProcessKillerApp:
             if item not in self.shortcuts:
                 self.tree.delete(item)
         for hotkey, proc in self.shortcuts.items():
-            if hotkey in self.failed:
+            if hotkey in self.failed or hotkey in self.lost:
                 state, tags = "快捷鍵無效", ("failed",)
             else:
                 state = "● 執行中" if core.normalize_name(proc) in running else "○ 未執行"
@@ -486,8 +501,9 @@ class ProcessKillerApp:
 
     def _explain_failure(self):
         for hotkey in self.tree.selection():
-            if hotkey in self.failed:
-                self._set_status(f"⚠ {hotkey}：{self.failed[hotkey]}", YELLOW)
+            reason = self.failed.get(hotkey) or self.lost.get(hotkey)
+            if reason:
+                self._set_status(f"⚠ {hotkey}：{reason}", YELLOW)
                 break
 
     # ── 狀態列 ─────────────────────────────────────────────
@@ -500,16 +516,17 @@ class ProcessKillerApp:
     def _show_ready(self):
         if self.backend.warning and isinstance(self.backend, hk.NullBackend):
             text, color = "快捷鍵無法使用，僅能手動終止", YELLOW
-        elif self.failed:
-            text, color = f"⚠ {len(self.failed)} 個快捷鍵註冊失敗", YELLOW
+        elif self.failed or self.lost:
+            text, color = f"⚠ {len({*self.failed, *self.lost})} 個快捷鍵註冊失敗", YELLOW
         else:
             text, color = READY_TEXT, GREEN
         self.status_label.configure(text=_ui(text), fg=color)
 
     # ── 結束 ───────────────────────────────────────────────
     def on_closing(self):
-        self._closing = True
+        self._closing.set()
         self._rescan.set()
+        self._scanner.join(3)
         try:
             self.backend.close()
         except Exception:
@@ -538,4 +555,6 @@ def run():
     app = ProcessKillerApp(root, backend, config_file)
     root.protocol("WM_DELETE_WINDOW", app.on_closing)
     root.mainloop()
+    del app, root, backend
+    gc.collect()    # 趁還在主執行緒時回收 Tk
     return 0

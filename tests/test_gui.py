@@ -1,3 +1,4 @@
+import gc
 import json
 import tkinter as tk
 
@@ -49,8 +50,9 @@ def make_app(tmp_path, monkeypatch):
         return app
 
     yield make
-    for app in apps:
-        app.on_closing()
+    while apps:
+        apps.pop().on_closing()
+    gc.collect()    # Tk 必須在主執行緒回收
 
 
 def add(app, proc, hotkey):
@@ -130,3 +132,18 @@ def test_recording(make_app):
     assert app.hotkey_field.get() == "ctrl+shift+1"
     assert not app._recording
     assert not app._debounce._last
+
+
+def test_picking_from_dropdown_is_kept(make_app):
+    """下拉清單會先搶走焦點、換掉內容，欄位才重新取得焦點。"""
+    field = make_app().proc_field
+    assert field.get() == ""
+    field.widget.set("picked")
+    assert field.get() == "picked"
+    field._hide()    # FocusIn
+    assert field.get() == "picked"
+
+
+def test_colliding_config_entries_are_kept(make_app):
+    app = make_app({"shortcuts": {"shift+ctrl+k": "a", "ctrl+shift+k": "b"}})
+    assert app.shortcuts == {"shift+ctrl+k": "a", "ctrl+shift+k": "b"}

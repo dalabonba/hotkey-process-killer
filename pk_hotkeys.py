@@ -3,7 +3,8 @@
 後端共同介面：
     register(hotkey, callback)  註冊失敗時丟出 HotkeyError
     unregister(hotkey)
-    refresh()                   由主程式定期呼叫，修復遺失的狀態
+    refresh()                   由主程式定期呼叫，修復遺失的狀態；
+                                可回傳 {hotkey: 原因}，表示註冊後又失效的快捷鍵
     close()
 callback 可能在背景執行緒被呼叫，且必須立刻返回。
 """
@@ -208,6 +209,7 @@ class X11Backend:
         self._mod_masks = {"ctrl": X.ControlMask, "shift": X.ShiftMask,
                            "alt": X.Mod1Mask, "win": X.Mod4Mask}
         self._grabs = {}    # hotkey -> (keycode, mask, callback)
+        self._lost = {}     # hotkey -> (callback, 原因)；目前配置下無法登記，待下次重試
         self._jobs = queue.Queue()
         self._closed = False
         self._wake_r, self._wake_w = os.pipe()
@@ -230,10 +232,10 @@ class X11Backend:
         self._call(self._grab, hotkey, callback)
 
     def unregister(self, hotkey):
-        self._call(self._ungrab, hotkey)
+        self._call(self._forget, hotkey)
 
     def refresh(self):
-        pass
+        return {hotkey: reason for hotkey, (_, reason) in self._lost.copy().items()}
 
     def close(self):
         if self._closed:
@@ -281,6 +283,10 @@ class X11Backend:
             raise HotkeyError("這組快捷鍵已被桌面環境或其他程式占用")
         self._grabs[hotkey] = (code, mask, callback)
 
+    def _forget(self, hotkey):
+        self._lost.pop(hotkey, None)
+        self._ungrab(hotkey)
+
     def _ungrab(self, hotkey):
         entry = self._grabs.pop(hotkey, None)
         if entry:
@@ -294,14 +300,18 @@ class X11Backend:
 
     def _regrab_all(self):
         """鍵盤配置改變後 keycode 可能不同，全部重新登記。"""
-        old = dict(self._grabs)
-        for hotkey in old:
+        wanted = {hotkey: callback for hotkey, (_, _, callback) in self._grabs.items()}
+        wanted.update({hotkey: callback for hotkey, (callback, _) in self._lost.items()})
+        for hotkey in list(self._grabs):
             self._ungrab(hotkey)
-        for hotkey, (_, _, callback) in old.items():
+        lost = {}
+        for hotkey, callback in wanted.items():
             try:
                 self._grab(hotkey, callback)
             except HotkeyError as e:
+                lost[hotkey] = (callback, str(e))
                 log.error("re-grab %s failed: %s", hotkey, e)
+        self._lost = lost
 
     def _handle_events(self):
         X = self._X
@@ -403,8 +413,12 @@ class EvdevBackend:
         mods, key = _single_key(hotkey)
         if key not in _EVDEV_CODES:
             raise HotkeyError(f"無法辨識按鍵「{key}」")
+        code = _EVDEV_CODES[key]
         with self._lock:
-            self._hotkeys[hotkey] = (mods, _EVDEV_CODES[key], callback)
+            for other, (m, c, _) in self._hotkeys.items():
+                if other != hotkey and (m, c) == (mods, code):
+                    raise HotkeyError(f"與「{other}」是同一組按鍵")
+            self._hotkeys[hotkey] = (mods, code, callback)
 
     def unregister(self, hotkey):
         with self._lock:
