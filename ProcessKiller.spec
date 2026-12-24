@@ -1,12 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
 
+from PyInstaller.utils.hooks import collect_submodules
+
+# python-xlib 以動態 import 載入擴充模組，PyInstaller 無法自動偵測
+hiddenimports = collect_submodules('Xlib') if sys.platform.startswith('linux') else []
 
 a = Analysis(
     ['process_killer.py'],
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -26,7 +31,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,

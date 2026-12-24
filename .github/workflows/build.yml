@@ -1,0 +1,125 @@
+name: Build ProcessKiller
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pytest -q
+
+      - name: Run tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          xvfb-run -a python -m pytest -q
+
+  # 只在版本標籤或手動觸發時打包，避免過度打包
+  build:
+    name: Build (${{ matrix.os }})
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        # ubuntu-22.04 的 glibc 較舊，打包出的執行檔相容性較好
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build with PyInstaller
+        run: python -m PyInstaller --clean ProcessKiller.spec
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: ./dist/ProcessKiller --version
+
+      - name: Package tarball (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pkg=ProcessKiller-linux-x86_64
+          mkdir "$pkg"
+          install -m 755 dist/ProcessKiller packaging/linux/install.sh "$pkg/"
+          install -m 644 packaging/linux/process-killer.desktop "$pkg/"
+          tar -czf "$pkg.tar.gz" "$pkg"
+
+      - name: Upload artifact (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProcessKiller-windows
+          path: dist/ProcessKiller.exe
+          if-no-files-found: error
+
+      - name: Upload artifact (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProcessKiller-linux
+          path: ProcessKiller-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          assets/ProcessKiller.exe
+          assets/ProcessKiller-linux-x86_64.tar.gz
+          --title "$GITHUB_REF_NAME"
+          --generate-notes

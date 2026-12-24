@@ -1,0 +1,193 @@
+import os
+import struct
+import sys
+
+import pytest
+from conftest import wait_until
+
+import pk_hotkeys as hk
+
+linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Shift + Ctrl+K", "ctrl+shift+k"),
+    ("F8", "f8"),
+    ("control+windows+PgUp", "ctrl+win+page up"),
+    ("ctrl++", "ctrl+plus"),
+    ("+", "plus"),
+    ("ctrl+,", "ctrl+,"),
+    ("ctrl+_", "ctrl+_"),
+    ("page_up", "page up"),
+    ("Ctrl+K, Ctrl+C", "ctrl+k, ctrl+c"),
+])
+def test_normalize(raw, expected):
+    assert hk.normalize_hotkey(raw) == expected
+    assert hk.normalize_hotkey(expected) == expected
+
+
+@pytest.mark.parametrize("raw", ["", "ctrl", "ctrl+shift", "ctrl+", "+k", "ctrl+ +k"])
+def test_normalize_rejects(raw):
+    with pytest.raises(hk.HotkeyError):
+        hk.normalize_hotkey(raw)
+
+
+def test_risky():
+    assert hk.is_risky("k") and hk.is_risky("shift+k") and hk.is_risky("space")
+    assert not hk.is_risky("f8") and not hk.is_risky("ctrl+k")
+
+
+def test_tk_keysyms():
+    assert hk.tk_key("K") == "k"
+    assert hk.tk_key("exclam") == "1"
+    assert hk.tk_key("F12") == "f12"
+    assert hk.tk_key("XF86AudioMute") is None
+    assert hk.tk_modifier("Control_R") == "ctrl"
+
+
+# ── X11 ───────────────────────────────────────────────────
+@pytest.fixture
+def x11():
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("no display")
+    backend = hk.X11Backend()
+    yield backend
+    backend.close()
+
+
+def x_press(*names):
+    from Xlib import X, XK, display
+    from Xlib.ext import xtest
+    d = display.Display()
+    codes = [d.keysym_to_keycode(XK.string_to_keysym(n)) for n in names]
+    for c in codes:
+        xtest.fake_input(d, X.KeyPress, c)
+    for c in reversed(codes):
+        xtest.fake_input(d, X.KeyRelease, c)
+    d.sync()
+    d.close()
+
+
+@linux
+def test_x11_trigger_and_unregister(x11):
+    hits = []
+    x11.register("ctrl+shift+k", lambda: hits.append(1))
+    x_press("Control_L", "k")    # 修飾鍵不符，不應觸發
+    x_press("Control_L", "Shift_L", "k")
+    assert wait_until(lambda: hits)
+    assert hits == [1]
+    x11.unregister("ctrl+shift+k")
+    x_press("Control_L", "Shift_L", "k")
+    assert not wait_until(lambda: len(hits) > 1, 0.3)
+
+
+@linux
+def test_x11_works_with_num_and_caps_lock(x11):
+    hits = []
+    x11.register("f8", lambda: hits.append(1))
+    for lock in ("Caps_Lock", "Num_Lock"):
+        x_press(lock)
+        try:
+            before = len(hits)
+            x_press("F8")
+            assert wait_until(lambda: len(hits) == before + 1), lock
+        finally:
+            x_press(lock)
+
+
+@linux
+def test_x11_conflict_and_bad_key(x11):
+    other = hk.X11Backend()
+    try:
+        other.register("ctrl+f9", lambda: None)
+        with pytest.raises(hk.HotkeyError, match="占用"):
+            x11.register("ctrl+f9", lambda: None)
+        other.unregister("ctrl+f9")
+        x11.register("ctrl+f9", lambda: None)
+        with pytest.raises(hk.HotkeyError, match="無法辨識"):
+            x11.register("ctrl+nosuchkey", lambda: None)
+        with pytest.raises(hk.HotkeyError):
+            x11.register("a+b", lambda: None)
+    finally:
+        other.close()
+
+
+@linux
+def test_x11_keymap_covers_all_names(x11):
+    for key in [*hk._X_KEYSYMS, *"abz09-=[];'`\\,./", "f1", "f12"]:
+        x11._keycode(key)
+
+
+# ── evdev（以 FIFO 模擬鍵盤裝置）──────────────────────────
+@linux
+def test_evdev(tmp_path):
+    paths = [str(tmp_path / n) for n in ("event0", "event1")]
+    for p in paths:
+        os.mkfifo(p)
+    backend = hk.EvdevBackend(find=lambda: paths)
+    kbd, kbd2 = (os.open(p, os.O_WRONLY) for p in paths)
+
+    def send(fd, code, value):
+        os.write(fd, struct.pack("llHHi", 0, 0, 1, code, value))
+    hits = []
+    try:
+        backend.register("ctrl+shift+k", lambda: hits.append(1))
+        send(kbd, 29, 1), send(kbd, 37, 1), send(kbd, 37, 0)    # 只有 ctrl+k
+        assert not wait_until(lambda: hits, 0.2)
+        send(kbd2, 54, 1)    # 另一把鍵盤的右 shift
+        assert wait_until(lambda: backend._pressed[paths[1]] == {54})
+        send(kbd, 37, 1), send(kbd, 37, 2), send(kbd, 37, 2)
+        assert wait_until(lambda: hits)
+        assert hits == [1]
+        os.close(kbd2)    # 拔除鍵盤後，剩下的仍可運作
+        kbd2 = None
+        assert wait_until(lambda: paths[1] not in backend._fds)
+        with pytest.raises(hk.HotkeyError):
+            backend.register("ctrl+nosuchkey", lambda: None)
+    finally:
+        os.close(kbd)
+        if kbd2:
+            os.close(kbd2)
+        backend.close()
+
+
+@linux
+def test_find_keyboards(tmp_path):
+    f = tmp_path / "devices"
+    f.write_text('N: Name="Power Button"\nH: Handlers=kbd event0 \nB: EV=3\n\n'
+                 'N: Name="AT Keyboard"\nH: Handlers=sysrq kbd event3 leds \nB: EV=120013\n\n'
+                 'N: Name="Mouse"\nH: Handlers=mouse0 event4 \nB: EV=17\n')
+    assert hk.find_keyboards(str(f)) == ["/dev/input/event3"]
+    assert hk.find_keyboards(str(tmp_path / "none")) == []
+
+
+# ── Windows ───────────────────────────────────────────────
+@windows
+def test_windows_trigger_and_stuck_key_recovery():
+    import keyboard
+    backend = hk.WindowsBackend()
+    hits = []
+    try:
+        backend.register("ctrl+shift+f9", lambda: hits.append(1))
+        keyboard.send("ctrl+shift+f9")
+        assert wait_until(lambda: len(hits) == 1)
+
+        # 重現 Win+L：keyboard 只收到 win 按下、沒收到放開
+        event = keyboard.KeyboardEvent(keyboard.KEY_DOWN, 91, name="left windows")
+        keyboard._pressed_events[91] = event
+        keyboard.send("ctrl+shift+f9")
+        assert not wait_until(lambda: len(hits) > 1, 0.5)
+
+        assert wait_until(lambda: not backend._any_key_down())
+        backend.refresh()
+        keyboard.send("ctrl+shift+f9")
+        assert wait_until(lambda: len(hits) == 2)
+
+        backend.unregister("ctrl+shift+f9")
+        keyboard.send("ctrl+shift+f9")
+        assert not wait_until(lambda: len(hits) > 2, 0.5)
+        with pytest.raises(hk.HotkeyError):
+            backend.register("ctrl+nosuchkey", lambda: None)
+    finally:
+        backend.close()
