@@ -234,4 +234,4 @@ xvfb-run -a .venv/bin/python -m pytest -q
 
 - 打包後輸出：Windows 為 `dist\ProcessKiller.exe`，Linux 為 `dist/ProcessKiller`。
 - Windows 版請將 EXE 放在專用資料夾執行，程式會建立 `config.json` 保存設定。
-- 推送 `v*` 標籤時，GitHub Actions 會測試、打包兩個平台並發佈 release；也可手動觸發打包。
+- 推送 `v*` 標籤時，GitHub Actions 會測試、打包兩個平台並發佈 release；也可手動觸發，或在 commit 訊息加上 `[build]` 只打包不發佈。

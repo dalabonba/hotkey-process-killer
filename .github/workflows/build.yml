@@ -44,11 +44,13 @@ jobs:
           sudo apt-get install -y xvfb
           xvfb-run -a python -m pytest -q
 
-  # 只在版本標籤或手動觸發時打包，避免過度打包
+  # 只在版本標籤、手動觸發，或 commit 訊息含 [build] 時打包，避免過度打包
   build:
     name: Build (${{ matrix.os }})
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[build]')
     strategy:
       matrix:
         # ubuntu-22.04 的 glibc 較舊，打包出的執行檔相容性較好
@@ -73,6 +75,20 @@ jobs:
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
         run: ./dist/ProcessKiller --version
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # --windowed 的執行檔不會等待也沒有輸出，以結束代碼與日誌判斷
+          $p = Start-Process dist/ProcessKiller.exe -ArgumentList '--version' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
+          $p = Start-Process dist/ProcessKiller.exe -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { Write-Error 'GUI exited'; exit 1 }
+          Get-Content dist/process_killer.log -Encoding utf8
+          if (-not (Select-String -Path dist/process_killer.log -Pattern 'backend=Windows' -Quiet)) { exit 1 }
+          Stop-Process -Name ProcessKiller
 
       - name: Package tarball (Linux)
         if: runner.os == 'Linux'
