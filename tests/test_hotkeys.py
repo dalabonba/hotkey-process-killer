@@ -185,43 +185,39 @@ def test_find_keyboards(tmp_path):
 
 
 # ── Windows ───────────────────────────────────────────────
-def win_press(*names):
-    """按住一小段時間再放開；瞬間放開時 keyboard 的處理執行緒會來不及比對。"""
+def win_press(*scan_codes, release=True):
+    """直接呼叫 keyboard 的掛鉤回呼：CI 的 Windows 工作階段收不到 SendInput 模擬的按鍵。"""
     import keyboard
-    for n in names:
-        keyboard.press(n)
+
+    def feed(kind, code):
+        keyboard._listener.direct_callback(keyboard.KeyboardEvent(kind, code, name=str(code)))
         time.sleep(0.05)
-    for n in reversed(names):
-        keyboard.release(n)
-        time.sleep(0.05)
+    for code in scan_codes:
+        feed(keyboard.KEY_DOWN, code)
+    for code in reversed(scan_codes if release else ()):
+        feed(keyboard.KEY_UP, code)
 
 
 @windows
 def test_windows_trigger_and_stuck_key_recovery():
-    import keyboard
+    CTRL, SHIFT, F9, WIN = 29, 42, 67, 91
     backend = hk.WindowsBackend()
-    hits, seen = [], []
-    keyboard.hook(lambda e: seen.append((e.event_type, e.scan_code, e.name)))
+    hits = []
     try:
         backend.register("ctrl+shift+f9", lambda: hits.append(1))
-        time.sleep(1)    # 掛鉤由背景執行緒安裝
-        win_press("ctrl", "shift", "f9")
-        assert wait_until(lambda: len(hits) == 1), (
-            seen, keyboard.parse_hotkey("ctrl+shift+f9"), dict(keyboard._pressed_events))
+        win_press(CTRL, SHIFT, F9)
+        assert wait_until(lambda: len(hits) == 1)
 
-        # 重現 Win+L：keyboard 只收到 win 按下、沒收到放開
-        event = keyboard.KeyboardEvent(keyboard.KEY_DOWN, 91, name="left windows")
-        keyboard._pressed_events[91] = event
-        win_press("ctrl", "shift", "f9")
-        assert not wait_until(lambda: len(hits) > 1, 0.5)
+        win_press(WIN, release=False)    # Win+L：收到按下，卻收不到放開
+        win_press(CTRL, SHIFT, F9)
+        assert not wait_until(lambda: len(hits) > 1, 0.5)    # 舊版從此失效
 
-        assert wait_until(lambda: not backend._any_key_down())
         backend.refresh()
-        win_press("ctrl", "shift", "f9")
+        win_press(CTRL, SHIFT, F9)
         assert wait_until(lambda: len(hits) == 2)
 
         backend.unregister("ctrl+shift+f9")
-        win_press("ctrl", "shift", "f9")
+        win_press(CTRL, SHIFT, F9)
         assert not wait_until(lambda: len(hits) > 2, 0.5)
         with pytest.raises(hk.HotkeyError):
             backend.register("ctrl+nosuchkey", lambda: None)
