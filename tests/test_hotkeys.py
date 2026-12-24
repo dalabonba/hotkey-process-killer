@@ -200,12 +200,14 @@ def win_press(*names):
 def test_windows_trigger_and_stuck_key_recovery():
     import keyboard
     backend = hk.WindowsBackend()
-    hits = []
+    hits, seen = [], []
+    keyboard.hook(lambda e: seen.append((e.event_type, e.scan_code, e.name)))
     try:
         backend.register("ctrl+shift+f9", lambda: hits.append(1))
         time.sleep(1)    # 掛鉤由背景執行緒安裝
         win_press("ctrl", "shift", "f9")
-        assert wait_until(lambda: len(hits) == 1)
+        assert wait_until(lambda: len(hits) == 1), (
+            seen, keyboard.parse_hotkey("ctrl+shift+f9"), dict(keyboard._pressed_events))
 
         # 重現 Win+L：keyboard 只收到 win 按下、沒收到放開
         event = keyboard.KeyboardEvent(keyboard.KEY_DOWN, 91, name="left windows")
