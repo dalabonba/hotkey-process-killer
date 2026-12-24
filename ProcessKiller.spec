@@ -18,7 +18,7 @@ excludes = [
     'asyncio', 'concurrent', 'multiprocessing', 'unittest', 'doctest', 'pydoc', 'pdb', 'bdb',
     'inspect', 'dis', 'pprint', 'pathlib', 'ipaddress', 'calendar', '_strptime', 'csv',
     'dataclasses', 'optparse', 'getopt', 'webbrowser', 'zoneinfo', 'sqlite3', 'curses',
-    'typing', 'ast', '_pydatetime', 'tracemalloc', 'quopri', 'base64',
+    'typing', 'ast', '_pydatetime', 'tracemalloc', 'quopri',
     'importlib.metadata', 'importlib.resources', 'importlib.readers',
     'unicodedata', 'stringprep', 'pkg_resources', 'setuptools', 'distutils',
     'psutil._psbsd', 'psutil._psosx', 'psutil._pssunos', 'psutil._psaix', 'psutil.tests',
@@ -55,6 +55,9 @@ a = Analysis(
 # Windows 保留 cpXXX 編碼表：Tcl 啟動時需要系統字碼頁（繁中為 cp950）
 unused_data = [r'_tcl_data/(msgs|tzdata|opt0\.4|http1\.0)/', r'_tk_data/(msgs|images|demos)/',
                r'(_tcl_data/)?tcl8/(.*/)?(http|tcltest|platform|shell)-', r'.*\.dist-info/',
+               # 只在檔案／顏色／字型對話框、列印等功能才會自動載入的腳本
+               r'_tk_data/(tkfbox|xmfbox|choosedir|clrpick|fontchooser|mkpsenc|console|'
+               r'optMenu|unsupported|megawidget)\.tcl', r'_tcl_data/(clock|safe|parray|history)\.tcl',
                r'_tcl_data/encoding/' + ('' if LINUX else r'(?!cp)')]
 if LINUX:
     # 有圖形桌面的 Linux 必備這些程式庫（同 AppImage 的排除清單），用系統的版本相容性也較好；
@@ -100,7 +103,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=LINUX,
-    upx=False,    # UPX 能再縮小，但很容易被防毒軟體誤判
+    upx=not LINUX,    # 只對 Windows 有效；若被防毒軟體誤判，可改為 False
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,

@@ -32,6 +32,7 @@ cd ProcessKiller-linux-x86_64
 
 3. 從應用程式選單開啟「Process Killer」，或執行 `~/.local/bin/process-killer`
 
+- 執行檔使用系統內建的 X11、fontconfig、freetype 程式庫，一般桌面版 Linux 都已具備
 - 解除安裝：`./install.sh --uninstall`（保留設定檔）
 - 設定檔：`~/.config/process-killer/config.json`
 - 日誌檔：`~/.local/state/process-killer/process_killer.log`
@@ -234,4 +235,7 @@ xvfb-run -a .venv/bin/python -m pytest -q
 
 - 打包後輸出：Windows 為 `dist\ProcessKiller.exe`，Linux 為 `dist/ProcessKiller`。
 - Windows 版請將 EXE 放在專用資料夾執行，程式會建立 `config.json` 保存設定。
+- 為了縮小檔案，`ProcessKiller.spec` 排除了用不到的模組。新增 import 後若執行檔出現 `ModuleNotFoundError`，請檢查其中的 `excludes`。
+- 查看檔案大小組成：`python packaging/size_report.py dist/ProcessKiller`（Windows 加上 `.exe`）。
+- Windows 版使用 UPX 壓縮（系統裝有 UPX 時才生效）；若被防毒軟體誤判，可將 spec 中的 `upx` 改為 `False`。
 - 推送 `v*` 標籤時，GitHub Actions 會測試、打包兩個平台並發佈 release；也可手動觸發，或在 commit 訊息加上 `[build]` 只打包不發佈。
