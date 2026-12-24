@@ -1,4 +1,3 @@
-import gc
 import json
 import tkinter as tk
 
@@ -30,8 +29,17 @@ class FakeBackend:
         self.callbacks.clear()
 
 
+@pytest.fixture(scope="module")
+def tk_root():
+    # 共用一個 Tk：Windows 上反覆建立 Tk 直譯器，偶爾會讀不到 init.tcl
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
 @pytest.fixture
-def make_app(tmp_path, monkeypatch):
+def make_app(tk_root, tmp_path, monkeypatch):
     dialogs = []
     for kind in ("showwarning", "showerror", "showinfo"):
         monkeypatch.setattr(pk_gui.messagebox, kind, lambda *a, k=kind: dialogs.append(k))
@@ -42,7 +50,7 @@ def make_app(tmp_path, monkeypatch):
     def make(data=None):
         if data:
             config.write_text(json.dumps(data), encoding="utf-8")
-        app = pk_gui.ProcessKillerApp(tk.Tk(), FakeBackend(), str(config))
+        app = pk_gui.ProcessKillerApp(tk.Toplevel(tk_root), FakeBackend(), str(config))
         app.dialogs = dialogs
         app.saved = lambda: json.loads(config.read_text(encoding="utf-8"))
         app.pump = lambda cond, t=6: wait_until(lambda: (app.root.update(), cond())[1], t)
@@ -52,7 +60,6 @@ def make_app(tmp_path, monkeypatch):
     yield make
     while apps:
         apps.pop().on_closing()
-    gc.collect()    # Tk 必須在主執行緒回收
 
 
 def add(app, proc, hotkey):
