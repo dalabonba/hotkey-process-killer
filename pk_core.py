@@ -178,11 +178,22 @@ def _full_name(proc):
     return name
 
 
+def _has_kthreadd():
+    """PID 2 是否為核心執行緒的父進程（容器內的 PID 2 可能是一般進程）。"""
+    try:
+        return IS_LINUX and psutil.Process(2).name() == "kthreadd"
+    except psutil.Error:
+        return False
+
+
 def iter_processes():
     """逐一產生 (process, name)。"""
     # Windows 查詢 status 需逐一列舉執行緒，成本高且沒有殭屍進程，故只在其他平台取用
-    attrs = ["name"] if IS_WINDOWS else ["name", "status"]
+    attrs = ["name"] if IS_WINDOWS else ["name", "status", "ppid"]
+    skip_kernel = _has_kthreadd()
     for proc in psutil.process_iter(attrs):
+        if skip_kernel and (proc.pid == 2 or proc.info["ppid"] == 2):
+            continue    # 核心執行緒無法終止，列出來只會干擾
         name = _full_name(proc)
         if name:
             yield proc, name

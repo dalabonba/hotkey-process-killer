@@ -122,3 +122,8 @@ def test_cli(tmp_path, victim):
     assert _cli(tmp_path, "--kill", name).returncode == 0
     assert _cli(tmp_path, "--kill", "pk-no-such-process").returncode == 1
     assert b"Process Killer" in _cli(tmp_path, "--version").stdout
+
+
+def test_kernel_threads_are_hidden():
+    if core._has_kthreadd():
+        assert "kthreadd" not in core.running_names()
