@@ -72,9 +72,22 @@ jobs:
       - name: Build with PyInstaller
         run: python -m PyInstaller --clean ProcessKiller.spec
 
+      - name: Size report
+        run: python packaging/size_report.py dist/ProcessKiller${{ runner.os == 'Windows' && '.exe' || '' }}
+
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
-        run: ./dist/ProcessKiller --version
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          ./dist/ProcessKiller --version
+          log=~/.local/state/process-killer/process_killer.log
+          code=0
+          timeout 8 xvfb-run -a ./dist/ProcessKiller || code=$?
+          cat "$log"
+          test "$code" -eq 124    # 到時間仍在執行，表示沒有當掉
+          grep -q backend=X11 "$log"
+          ! grep -q ERROR "$log"
 
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
@@ -87,6 +100,7 @@ jobs:
           Start-Sleep 8
           if ($p.HasExited) { Write-Error 'GUI exited'; exit 1 }
           Get-Content dist/process_killer.log -Encoding utf8
+          if (Select-String -Path dist/process_killer.log -Pattern 'ERROR' -Quiet) { exit 1 }
           if (-not (Select-String -Path dist/process_killer.log -Pattern 'backend=Windows' -Quiet)) { exit 1 }
           Stop-Process -Name ProcessKiller
 

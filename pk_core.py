@@ -1,5 +1,4 @@
 """與介面無關的核心邏輯：路徑、日誌、設定檔、進程搜尋與終止。"""
-import ctypes
 import json
 import logging
 import os
@@ -62,6 +61,7 @@ def setup_logging():
 def is_admin():
     if IS_WINDOWS:
         try:
+            import ctypes
             return bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception:
             return False

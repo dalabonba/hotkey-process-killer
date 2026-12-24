@@ -8,10 +8,10 @@ import gc
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
-import unicodedata
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
@@ -40,13 +40,14 @@ SCAN_SECONDS = 3
 READY_TEXT = "就緒 — 所有快捷鍵監聽中"
 
 
+_EMOJI = re.compile("[\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\ufe0f\U0001f000-\U0001faff]")
+
+
 def _ui(text):
     """Linux 上移除圖示：部分 Tk / libXft 版本繪製彩色 emoji 會直接讓程式崩潰。"""
     if core.IS_WINDOWS:
         return text
-    kept = "".join(c for c in text
-                   if c in "●○" or unicodedata.category(c) not in ("So", "Cs"))
-    return kept.replace("\ufe0f", "").strip()
+    return _EMOJI.sub("", text).strip()
 
 
 class HintField:
