@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Process Killer
+Comment=自訂快捷鍵進程終結器
+Exec=@EXEC@
+Terminal=false
+Categories=Utility;System;
