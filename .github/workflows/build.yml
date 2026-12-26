@@ -1,5 +1,10 @@
 name: Build ProcessKiller
 
+# 發佈新版（擇一）：
+#   1. Actions 頁面 → Build ProcessKiller → Run workflow → 填入版本號（例: 2.0.1）
+#   2. 在網頁上建立 release，標籤填 v2.0.1，檔案會自動附上
+# 版本號會自動寫進程式，不必修改程式碼。
+
 on:
   push:
     branches:
@@ -8,13 +13,61 @@ on:
       - 'v*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: '要發佈的版本號，例: 2.0.1（留空則只打包、不發佈）'
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
+# 同一分支有新的推送時，取消還在跑的舊工作；main 與發佈不取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' }}
+
 jobs:
+  # 決定是否發佈以及版本號，有問題就在最前面停下
+  prepare:
+    name: Prepare
+    # 同一個 repo 的 PR 在推送時已經測過，不重複執行；來自 fork 的 PR 才需要
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Resolve version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE" in
+            workflow_dispatch:*) version="${INPUT_VERSION// /}" ;;
+            push:tag)            version="$GITHUB_REF_NAME" ;;
+            *)                   version="" ;;
+          esac
+          version="${version#v}"
+          if [ -n "$version" ]; then
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "版本號「$version」格式不對，請用三個數字，例: 2.0.1"
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              [ "$GITHUB_REF" = refs/heads/main ] || fail "只能從 main 分支發佈"
+              # 避免把新程式蓋到已發佈的舊版本上
+              tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+              if grep -qx "refs/tags/v$version" <<< "$tags"; then fail "v$version 已經存在，請換一個新的版本號"; fi
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "發佈版本: ${version:-（不發佈）}"
+
   test:
     name: Test (${{ matrix.os }})
+    needs: prepare
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -22,9 +75,9 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip
@@ -47,7 +100,8 @@ jobs:
   # 只在版本標籤、手動觸發，或 commit 訊息含 [build] 時打包，避免過度打包
   build:
     name: Build (${{ matrix.os }})
-    needs: test
+    needs: [prepare, test]
+    timeout-minutes: 20
     if: >-
       startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
       || contains(github.event.head_commit.message, '[build]')
@@ -58,16 +112,25 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-build.txt
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Set version
+        if: needs.prepare.outputs.version != ''
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          sed -i "s/^VERSION = .*/VERSION = \"$VERSION\"/" process_killer.py
+          grep -x "VERSION = \"$VERSION\"" process_killer.py
 
       - name: Build with PyInstaller
         run: python -m PyInstaller --clean ProcessKiller.spec
@@ -80,7 +143,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb
-          ./dist/ProcessKiller --version
+          expected=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' process_killer.py)
+          ./dist/ProcessKiller --version | grep -Fx "Process Killer $expected"
           log=~/.local/state/process-killer/process_killer.log
           code=0
           timeout 8 xvfb-run -a ./dist/ProcessKiller || code=$?
@@ -96,6 +160,10 @@ jobs:
           # --windowed 的執行檔不會等待也沒有輸出，以結束代碼與日誌判斷
           $p = Start-Process dist/ProcessKiller.exe -ArgumentList '--version' -Wait -PassThru
           if ($p.ExitCode -ne 0) { exit 1 }
+          $expected = (Select-String -Path process_killer.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+          $actual = (Get-Item dist/ProcessKiller.exe).VersionInfo.ProductVersion
+          Write-Output "exe version: $actual"
+          if ($actual -ne $expected) { Write-Error "expected $expected"; exit 1 }
           $p = Start-Process dist/ProcessKiller.exe -PassThru
           Start-Sleep 8
           if ($p.HasExited) { Write-Error 'GUI exited'; exit 1 }
@@ -115,7 +183,7 @@ jobs:
 
       - name: Upload artifact (Windows)
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ProcessKiller-windows
           path: dist/ProcessKiller.exe
@@ -123,35 +191,45 @@ jobs:
 
       - name: Upload artifact (Linux)
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ProcessKiller-linux
           path: ProcessKiller-linux-x86_64.tar.gz
           if-no-files-found: error
 
+  # 每次打包都會下載並檢查檔案，等於先演練一次；有版本號時才真正發佈
   release:
     name: Publish release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: assets
           merge-multiple: true
 
+      - name: Check files
+        run: |
+          ls -l assets
+          test -s assets/ProcessKiller.exe
+          tar -tzf assets/ProcessKiller-linux-x86_64.tar.gz
+
       # 在網頁上手動建立 release 時，release 會先於此流程存在，只需補上檔案
       - name: Publish GitHub Release
+        if: needs.prepare.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.prepare.outputs.version }}
         run: |
           files=(assets/ProcessKiller.exe assets/ProcessKiller-linux-x86_64.tar.gz)
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
           fi
+          echo "已發佈: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"

@@ -224,12 +224,12 @@ xvfb-run -a .venv/bin/python -m pytest -q
 在目標作業系統上安裝 `pyinstaller` 後執行（無法跨平台打包）：
 
 ```powershell
-.venv\Scripts\pip install pyinstaller
+.venv\Scripts\pip install -r requirements-build.txt
 .venv\Scripts\python.exe -m PyInstaller --clean ProcessKiller.spec
 ```
 
 ```bash
-.venv/bin/pip install pyinstaller
+.venv/bin/pip install -r requirements-build.txt
 .venv/bin/python -m PyInstaller --clean ProcessKiller.spec
 ```
 
@@ -238,4 +238,13 @@ xvfb-run -a .venv/bin/python -m pytest -q
 - 為了縮小檔案，`ProcessKiller.spec` 排除了用不到的模組。新增 import 後若執行檔出現 `ModuleNotFoundError`，請檢查其中的 `excludes`。
 - 查看檔案大小組成：`python packaging/size_report.py dist/ProcessKiller`（Windows 加上 `.exe`）。
 - 不使用 UPX 壓縮：只能再省約 1 MB，卻容易被防毒軟體誤判。
-- 推送 `v*` 標籤，或在網頁上建立 release 並填入新的 `v*` 標籤，GitHub Actions 就會測試、打包兩個平台並附上檔案（約需 3 分鐘）；也可手動觸發，或在 commit 訊息加上 `[build]` 只打包不發佈。
+- 在 commit 訊息加上 `[build]`，GitHub Actions 會打包但不發佈。
+
+### 發佈新版
+
+不需要修改程式碼，版本號會自動寫進程式。擇一即可，約 3 分鐘完成：
+
+- **一鍵發佈**：[Actions 頁面](https://github.com/dalabonba/hotkey-process-killer/actions/workflows/build.yml) → **Run workflow** → 填入版本號（例: `2.0.1`）→ 按綠色按鈕
+- **網頁建立 release**：標籤填 `v2.0.1` 並發佈，兩個平台的檔案會自動附上
+
+測試或打包失敗時不會附上檔案，避免發佈壞掉的版本。

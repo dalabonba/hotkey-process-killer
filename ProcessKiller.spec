@@ -93,6 +93,28 @@ for dest, path, _ in a.datas:
 
 pyz = PYZ(a.pure)
 
+# exe 的「內容 → 詳細資料」；有完整的版本資訊也較不易被防毒軟體懷疑
+version_info = None
+if sys.platform == 'win32':
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo)
+    with open('process_killer.py', encoding='utf-8') as f:
+        version = re.search(r'^VERSION = "(.+)"', f.read(), re.M).group(1)
+    numbers = tuple(int(n) for n in version.split('.')) + (0,)
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[
+            StringFileInfo([StringTable('040404B0', [    # 繁體中文、Unicode
+                StringStruct('FileDescription', 'Process Killer 快捷鍵進程終結器'),
+                StringStruct('ProductName', 'Process Killer'),
+                StringStruct('CompanyName', 'dalabonba'),
+                StringStruct('OriginalFilename', 'ProcessKiller.exe'),
+                StringStruct('FileVersion', version),
+                StringStruct('ProductVersion', version),
+            ])]),
+            VarFileInfo([VarStruct('Translation', [0x0404, 1200])]),
+        ])
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -112,4 +134,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=version_info,
 )

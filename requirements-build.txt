@@ -1,0 +1,4 @@
+# 打包工具固定版本：spec 會精確排除模組，工具或套件自動升級可能讓執行檔突然壞掉
+-r requirements.txt
+psutil==7.2.2
+pyinstaller==6.22.3
