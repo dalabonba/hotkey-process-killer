@@ -238,4 +238,4 @@ xvfb-run -a .venv/bin/python -m pytest -q
 - 為了縮小檔案，`ProcessKiller.spec` 排除了用不到的模組。新增 import 後若執行檔出現 `ModuleNotFoundError`，請檢查其中的 `excludes`。
 - 查看檔案大小組成：`python packaging/size_report.py dist/ProcessKiller`（Windows 加上 `.exe`）。
 - 不使用 UPX 壓縮：只能再省約 1 MB，卻容易被防毒軟體誤判。
-- 推送 `v*` 標籤時，GitHub Actions 會測試、打包兩個平台並發佈 release；也可手動觸發，或在 commit 訊息加上 `[build]` 只打包不發佈。
+- 推送 `v*` 標籤，或在網頁上建立 release 並填入新的 `v*` 標籤，GitHub Actions 就會測試、打包兩個平台並附上檔案（約需 3 分鐘）；也可手動觸發，或在 commit 訊息加上 `[build]` 只打包不發佈。
