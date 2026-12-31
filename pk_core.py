@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 from logging.handlers import RotatingFileHandler
 
@@ -253,9 +254,11 @@ class Debouncer:
         self.interval = interval
         self._clock = clock
         self._last = {}
+        self._lock = threading.Lock()    # 掛鉤與備援輪詢可能同時回報同一次按鍵
 
     def accept(self, key):
-        now = self._clock()
-        last = self._last.get(key)
-        self._last[key] = now
+        with self._lock:
+            now = self._clock()
+            last = self._last.get(key)
+            self._last[key] = now
         return last is None or now - last >= self.interval

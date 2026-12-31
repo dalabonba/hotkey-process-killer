@@ -5,7 +5,7 @@ import sys
 
 import pk_core as core
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 
 def _prepare_stdio():

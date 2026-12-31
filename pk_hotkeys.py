@@ -117,7 +117,7 @@ def tk_key(keysym):
 
 
 def _single_key(hotkey):
-    """Linux 後端只支援「修飾鍵 + 一個按鍵」。"""
+    """拆成 (修飾鍵, 按鍵)；Linux 後端與 Windows 備援只支援「修飾鍵 + 一個按鍵」。"""
     mods, keys = split_hotkey(normalize_hotkey(hotkey))
     if len(keys) != 1:
         raise HotkeyError("只支援修飾鍵加上一個一般按鍵（例: ctrl+shift+k）")
@@ -125,6 +125,76 @@ def _single_key(hotkey):
 
 
 # ── Windows：keyboard 套件 ────────────────────────────────
+_VK_MODIFIERS = {"ctrl": (0x11,), "alt": (0x12,), "shift": (0x10,), "win": (0x5B, 0x5C)}
+_VK_KEYS = {
+    "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "pause": 0x13, "caps lock": 0x14,
+    "esc": 0x1B, "space": 0x20, "page up": 0x21, "page down": 0x22, "end": 0x23,
+    "home": 0x24, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+    "print screen": 0x2C, "insert": 0x2D, "delete": 0x2E, "menu": 0x5D,
+    "num lock": 0x90, "scroll lock": 0x91,
+}
+_VK_KEYS.update({f"f{i}": 0x6F + i for i in range(1, 25)})
+
+
+def _virtual_key(key):
+    """按鍵名稱 → Windows 虛擬鍵碼；不支援時回傳 None。"""
+    if key in _VK_KEYS:
+        return _VK_KEYS[key]
+    char = "+" if key == "plus" else key
+    if len(char) != 1:
+        return None
+    import ctypes
+    scan = ctypes.windll.user32.VkKeyScanW(ctypes.c_wchar(char))    # 依目前鍵盤配置
+    return None if scan & 0xFFFF == 0xFFFF else scan & 0xFF
+
+
+class KeyPoller:
+    """掛鉤的備援：定期查詢按鍵是否按下。
+
+    Windows 認為鍵盤掛鉤回應太慢時會直接移除，且不通知程式，程式開久了快捷鍵便會失效。
+    查詢按鍵狀態不需要掛鉤，因此不受影響。與掛鉤重複回報的部分由呼叫端去除。
+    """
+    _INTERVAL = 0.025    # 一般按鍵動作約 50–100 毫秒
+
+    def __init__(self, is_down):
+        self._is_down = is_down
+        self._hotkeys = {}    # hotkey -> (修飾鍵, 虛擬鍵碼, callback)
+        self._held = set()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="key-poller", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def add(self, hotkey, mods, vk, callback):
+        self._hotkeys[hotkey] = (frozenset(mods), vk, callback)
+
+    def remove(self, hotkey):
+        self._hotkeys.pop(hotkey, None)
+
+    def poll(self):
+        hotkeys = list(self._hotkeys.values())
+        held = {vk for vk in {vk for _, vk, _ in hotkeys} if self._is_down(vk)}
+        pressed = held - self._held    # 只在剛按下的瞬間觸發
+        self._held = held
+        if pressed:
+            mods = {m for m, codes in _VK_MODIFIERS.items() if any(map(self._is_down, codes))}
+            for wanted, vk, callback in hotkeys:
+                if vk in pressed and wanted == mods:
+                    callback()
+
+    def _loop(self):
+        while not self._stop.wait(self._INTERVAL):
+            try:
+                self.poll()
+            except Exception:
+                log.exception("key poll failed")
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(1)
+
+
 class WindowsBackend:
     description = "Windows"
     warning = None
@@ -133,6 +203,8 @@ class WindowsBackend:
         import keyboard
         self._kb = keyboard
         self._handlers = {}
+        self._poller = KeyPoller(self._is_down)
+        self._poller.start()
 
     def register(self, hotkey, callback):
         self.unregister(hotkey)
@@ -140,8 +212,16 @@ class WindowsBackend:
             self._handlers[hotkey] = self._kb.add_hotkey(hotkey, callback)
         except Exception as e:
             raise HotkeyError(str(e)) from e
+        try:
+            mods, key = _single_key(hotkey)
+        except HotkeyError:
+            return    # 多段或多鍵組合只由掛鉤處理
+        vk = _virtual_key(key)
+        if vk:
+            self._poller.add(hotkey, mods, vk, callback)
 
     def unregister(self, hotkey):
+        self._poller.remove(hotkey)
         handler = self._handlers.pop(hotkey, None)
         if handler is not None:
             try:
@@ -168,13 +248,16 @@ class WindowsBackend:
             log.info("cleared stuck keys: %s", stuck)
 
     @staticmethod
-    def _any_key_down():
+    def _is_down(vk):
         import ctypes
-        state = ctypes.windll.user32.GetAsyncKeyState
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+
+    def _any_key_down(self):
         # 0x01–0x06 為滑鼠按鍵，從 0x08 開始才是鍵盤
-        return any(state(vk) & 0x8000 for vk in range(0x08, 0xFF))
+        return any(self._is_down(vk) for vk in range(0x08, 0xFF))
 
     def close(self):
+        self._poller.close()
         self._kb.unhook_all()
         self._handlers.clear()
 
