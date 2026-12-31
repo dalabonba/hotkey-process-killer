@@ -6,7 +6,7 @@
 
 **Windows**
 
-![Windows 版畫面](img/screenshot.png)
+![Windows 版畫面](img/screenshot-windows.png)
 
 <details>
 <summary>Linux 版畫面</summary>
