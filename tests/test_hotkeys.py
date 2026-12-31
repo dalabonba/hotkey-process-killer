@@ -223,3 +223,46 @@ def test_windows_trigger_and_stuck_key_recovery():
             backend.register("ctrl+nosuchkey", lambda: None)
     finally:
         backend.close()
+
+
+# ── Windows 掛鉤備援 ──────────────────────────────────────
+def test_poller_edges_and_modifiers():
+    CTRL, SHIFT, K = 0x11, 0x10, 0x4B
+    down, hits = set(), []
+    poller = hk.KeyPoller(down.__contains__)
+    poller.add("ctrl+k", {"ctrl"}, K, lambda: hits.append(1))
+    for keys, expected in (({K}, 0), (set(), 0), ({CTRL}, 0), ({CTRL, K}, 1),
+                           ({CTRL, K}, 1), ({CTRL}, 1), ({CTRL, SHIFT, K}, 1),
+                           (set(), 1), ({CTRL, K}, 2)):
+        down.clear()
+        down.update(keys)
+        poller.poll()
+        assert len(hits) == expected, keys
+    poller.remove("ctrl+k")
+    down.clear(), poller.poll()
+    down.update({CTRL, K}), poller.poll()
+    assert len(hits) == 2
+
+
+@windows
+def test_windows_virtual_keys():
+    names = {"k": 0x4B, "5": 0x35, "f9": 0x78, "f24": 0x87, "home": 0x24, "-": 0xBD, "plus": 0xBB}
+    assert {n: hk._virtual_key(n) for n in names} == names
+    assert hk._virtual_key("nosuchkey") is None
+
+
+@windows
+def test_windows_works_after_hook_is_silently_removed(monkeypatch):
+    """不餵入任何掛鉤事件，等同掛鉤已被系統移除。"""
+    down, hits = set(), []
+    monkeypatch.setattr(hk.WindowsBackend, "_is_down", staticmethod(down.__contains__))
+    backend = hk.WindowsBackend()
+    try:
+        backend.register("ctrl+shift+f9", lambda: hits.append(1))
+        backend.register("ctrl+k, ctrl+c", lambda: None)    # 多段快捷鍵仍可註冊
+        down.update({0x11, 0x10, 0x78})
+        assert wait_until(lambda: hits)
+        time.sleep(0.2)
+        assert hits == [1]
+    finally:
+        backend.close()
